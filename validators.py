@@ -5,6 +5,7 @@ CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 LINK_RE = re.compile(r"(https?://|www\.|t\.me/|@[A-Za-z0-9_]{3,})", re.IGNORECASE)
 REPEAT_RE = re.compile(r"(.)\1{9,}")
 DIGIT_RE = re.compile(r"\d")
+NUMBER_RE = re.compile(r"\d+")
 DATE_RE = re.compile(r"^\d{1,2}[.\-/]\d{1,2}(?:[.\-/]\d{2,4})?$")
 USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
 PHONE_CLEAN_RE = re.compile(r"[\s\-()]")
@@ -76,8 +77,22 @@ def validate_topic(raw):
     return validate_text(raw, min_len=2, max_len=250, min_letters=2)
 
 
-def validate_volume(raw):
-    return validate_text(raw, min_len=1, max_len=100, min_letters=0, require_digit=True)
+def validate_volume(raw, max_value: int = 100, limit_hint: str = ""):
+    ok, text, error = validate_text(raw, min_len=1, max_len=100, min_letters=0, require_digit=True)
+    if not ok:
+        return ok, text, error
+    number = int(NUMBER_RE.search(text).group())
+    if number < 1:
+        return False, "", "Объём должен быть больше нуля."
+    if number > max_value:
+        hint = f" {limit_hint}" if limit_hint else ""
+        return (
+            False,
+            "",
+            f"Слишком большой объём: максимум {max_value}.{hint} "
+            "Если нужно больше — выберите подходящую услугу или напишите об этом в пожеланиях.",
+        )
+    return True, text, None
 
 
 def validate_deadline(raw):

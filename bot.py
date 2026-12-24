@@ -427,9 +427,24 @@ async def step_topic(message: Message, state: FSMContext) -> None:
     )
 
 
+VOLUME_LIMITS = {
+    ("shpora", "small"): (15, "Для небольших шпор (самостоятельная работа) максимум 15 вопросов. Для большего объёма выберите вид «Большая»."),
+    ("shpora", "big"): (100, "Для больших шпор максимум 100 вопросов."),
+    ("presentation", None): (60, "Для презентации максимум 60 слайдов."),
+    ("report", None): (50, "Для доклада максимум 50 страниц."),
+    ("other", None): (100, "Максимум 100 единиц объёма."),
+}
+
+
 @router.message(OrderFlow.volume)
 async def step_volume(message: Message, state: FSMContext) -> None:
-    ok, value, error = validators.validate_volume(message.text)
+    data = await state.get_data()
+    key = data.get("service_key")
+    kind = data.get("shpora_kind") if key == "shpora" else None
+    max_value, limit_hint = VOLUME_LIMITS.get((key, kind)) or VOLUME_LIMITS.get((key, None)) or (100, "")
+    ok, value, error = validators.validate_volume(
+        message.text, max_value=max_value, limit_hint=limit_hint
+    )
     if not ok:
         await message.answer(
             f"⚠️ {error}\nНапример: «20 вопросов» или «12 слайдов»." + texts.CANCEL_HINT,
@@ -787,6 +802,16 @@ async def main() -> None:
     )
     me = await bot.get_me()
     log.info("Бот запущен: @%s", me.username)
+    admin_id = get_admin_id()
+    if admin_id:
+        try:
+            await bot.send_message(
+                admin_id,
+                "⏳ <b>Бот запущен.</b>\n"
+                "Подождите пару секунд, пока он прогреется, — затем можно писать.",
+            )
+        except Exception:  # noqa: BLE001
+            log.warning("Не удалось отправить уведомление о запуске", exc_info=True)
     dp = build_dispatcher()
     if config.WEBHOOK_URL:
         await run_webhook(bot, dp)
