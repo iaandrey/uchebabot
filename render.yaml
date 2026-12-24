@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: uchebabot
+    runtime: docker
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_ID
+        sync: false
+      - key: MANAGER_USERNAME
+        sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
