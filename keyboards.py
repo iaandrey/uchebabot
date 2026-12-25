@@ -130,6 +130,40 @@ def back_to_menu() -> InlineKeyboardMarkup:
     )
 
 
+def admin_panel_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="👥 Пользователи", callback_data="adm:users")],
+            [InlineKeyboardButton(text="📜 Журнал действий", callback_data="adm:log")],
+        ]
+    )
+
+
+def admin_back_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="⬅️ В панель администратора", callback_data="adm:panel")]
+        ]
+    )
+
+
+def admin_users_kb(users: list[dict]) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"👤 {u['full_name'] or u['user_id']}"
+                + (f" (@{u['username']})" if u["username"] else ""),
+                callback_data=f"adm:user:{u['user_id']}",
+            )
+        ]
+        for u in users
+    ]
+    rows.append(
+        [InlineKeyboardButton(text="⬅️ В панель администратора", callback_data="adm:panel")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def admin_order_kb(order_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[

@@ -30,15 +30,49 @@ log = logging.getLogger("uchebabot")
 router = Router()
 
 
+ACTION_LABELS = {
+    "start": "🚀 запустил /start",
+    "command": "⌨️ команда",
+    "message": "💬 сообщение",
+    "callback": "🔘 кнопка",
+    "order_created": "🛒 оформил заказ",
+    "admin": "👑 действие администратора",
+}
+
+
+def track_event(user, action: str, detail: str | None = None) -> None:
+    try:
+        db.log_event(
+            user_id=user.id,
+            username=user.username,
+            full_name=user.full_name,
+            action=action,
+            detail=detail,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.warning("Не удалось записать событие: %s", e)
+
+
 @router.message.outer_middleware()
 async def log_message(handler, event: Message, data: dict):
     log.info("message from id=%s @%s: %r", event.from_user.id, event.from_user.username, event.text)
+    if event.from_user:
+        text = (event.text or "").strip()
+        if text.startswith("/start"):
+            track_event(event.from_user, "start", text)
+        elif text.startswith("/"):
+            track_event(event.from_user, "command", text.split()[0])
+        else:
+            detail = text or f"[{event.content_type}]"
+            track_event(event.from_user, "message", detail)
     return await handler(event, data)
 
 
 @router.callback_query.outer_middleware()
 async def log_callback(handler, event: CallbackQuery, data: dict):
     log.info("callback from id=%s: %r", event.from_user.id, event.data)
+    if event.from_user:
+        track_event(event.from_user, "callback", event.data)
     return await handler(event, data)
 
 
@@ -169,29 +203,117 @@ async def cmd_admin(message: Message, state: FSMContext) -> None:
     if admin_id != message.from_user.id:
         await message.answer("⛔ Эта команда только для администратора.")
         return
-    stats = db.get_stats()
-    lines = [
-        "👑 <b>Панель администратора</b>",
-        "━━━━━━━━━━━━━━━━━━━━",
-        f"Всего заказов: <b>{stats['total']}</b>",
-        f"🆕 Новых: {stats['new']}",
-        f"🛠 В работе: {stats['in_progress']}",
-        f"✅ Готово: {stats['done']}",
-        f"❌ Отклонено: {stats['rejected']}",
-        "",
-        "<b>Последние заказы:</b>",
-    ]
-    orders = db.get_recent_orders(5)
-    if not orders:
-        lines.append("Пока пусто.")
-        await message.answer("\n".join(lines))
-        return
-    await message.answer("\n".join(lines))
-    for o in orders:
+    await message.answer(admin_panel_text(), reply_markup=kb.admin_panel_kb())
+    for o in db.get_recent_orders(5):
         await message.answer(
             texts.order_card(o, show_contact=True),
             reply_markup=kb.admin_order_kb(o["id"]),
         )
+
+
+def admin_panel_text() -> str:
+    stats = db.get_stats()
+    activity = db.get_activity_stats()
+    return "\n".join(
+        [
+            "👑 <b>Панель администратора</b>",
+            "━━━━━━━━━━━━━━━━━━━━",
+            f"Всего заказов: <b>{stats['total']}</b>",
+            f"🆕 Новых: {stats['new']}",
+            f"🛠 В работе: {stats['in_progress']}",
+            f"✅ Готово: {stats['done']}",
+            f"❌ Отклонено: {stats['rejected']}",
+            "",
+            f"👥 Пользователей: <b>{activity['users']}</b> (новых сегодня: {activity['new_today']})",
+            f"🟢 Активных сегодня: {activity['active_today']} · за 7 дней: {activity['active_week']}",
+            f"🚀 Запусков /start: {activity['visits']} · действий всего: {activity['events']}",
+            "",
+            "Нажмите «Пользователи» или «Журнал действий», чтобы увидеть, кто и как пользовался ботом.",
+        ]
+    )
+
+
+def user_label(u: dict) -> str:
+    name = esc(u.get("full_name") or "без имени")
+    if u.get("username"):
+        name += f" (@{esc(u['username'])})"
+    return name
+
+
+def user_card_text(u: dict) -> str:
+    lines = [
+        f"👤 <b>{esc(u.get('full_name') or 'Без имени')}</b>"
+        + (f" (@{esc(u['username'])})" if u.get("username") else ""),
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"ID: <code>{u['user_id']}</code>",
+        f"Первый визит: {u['first_seen']}",
+        f"Последняя активность: {u['last_seen']}",
+        f"Запусков /start: <b>{u['visits']}</b>",
+        f"Всего действий: <b>{u['actions']}</b>",
+        f"Заказов: <b>{u.get('orders', 0)}</b>",
+    ]
+    events = db.get_user_events(u["user_id"], limit=15)
+    if events:
+        lines.append("")
+        lines.append("<b>Последние действия:</b>")
+        for e in events:
+            lines.append(f"· {e['created_at']} — {event_text(e, short=True)}")
+    return "\n".join(lines)
+
+
+def event_text(e: dict, short: bool = False) -> str:
+    label = ACTION_LABELS.get(e["action"], e["action"])
+    detail = e.get("detail") or ""
+    if e["action"] == "callback":
+        detail = callback_label(detail)
+    if detail:
+        label += f": {esc(detail[:120])}"
+    if short:
+        return label
+    who = user_label(e)
+    return f"{esc(e['created_at'])} · {who} · id <code>{e['user_id']}</code>\n   {label}"
+
+
+def callback_label(data: str) -> str:
+    parts = data.split(":")
+    if data.startswith("svc:") and len(parts) == 2:
+        svc = texts.SERVICES.get(parts[1])
+        return "выбрал услугу " + (svc["title"] if svc else parts[1])
+    if data.startswith("order:") and len(parts) == 2:
+        svc = texts.SERVICES.get(parts[1])
+        return "начал заказ " + (svc["title"] if svc else parts[1])
+    mapping = {
+        "menu:main": "меню",
+        "menu:catalog": "каталог услуг",
+        "menu:prices": "цены и сроки",
+        "menu:how": "как это работает",
+        "menu:reviews": "отзывы",
+        "menu:contact": "связаться",
+        "menu:orders": "мои заказы",
+        "confirm": "подтвердил заказ",
+        "cancel": "отменил",
+        "restart": "заполнить заново",
+        "skip_details": "пропустил пожелания",
+    }
+    if data in mapping:
+        return mapping[data]
+    if data.startswith("kind:"):
+        return "вид шпоры: " + ("большая" if data == "kind:big" else "небольшая")
+    if data.startswith("cutout:"):
+        return "вырезать шпоры: " + ("да" if data == "cutout:yes" else "нет")
+    if data.startswith("adm:status:"):
+        return "сменил статус заказа"
+    if data.startswith("adm:"):
+        return "админ-раздел"
+    return data
+
+
+@router.message(Command("stats"))
+async def cmd_stats(message: Message, state: FSMContext) -> None:
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Эта команда только для администратора.")
+        return
+    await message.answer(admin_panel_text(), reply_markup=kb.admin_panel_kb())
 
 
 # ---------- меню ----------
@@ -656,6 +778,11 @@ async def cb_confirm(cq: CallbackQuery, state: FSMContext) -> None:
         )
         return
     await state.clear()
+    track_event(
+        user,
+        "order_created",
+        f"#{order_id} {texts.SERVICES.get(service_key, {}).get('title', service_key)}",
+    )
     order = db.get_order(order_id)
     await cq.message.edit_text(
         "🎉 <b>Заказ оформлен!</b>\n━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -738,6 +865,85 @@ async def cb_admin_status(cq: CallbackQuery) -> None:
         await cq.bot.send_message(order["user_id"], user_text)
     except Exception as e:  # noqa: BLE001
         log.warning("Не удалось уведомить клиента: %s", e)
+
+
+# ---------- админ: статистика пользователей ----------
+
+
+@router.callback_query(F.data == "adm:panel")
+async def cb_admin_panel(cq: CallbackQuery) -> None:
+    if not is_admin(cq.from_user.id):
+        await cq.answer("⛔ Нет доступа", show_alert=True)
+        return
+    await cq.message.edit_text(admin_panel_text(), reply_markup=kb.admin_panel_kb())
+    await cq.answer()
+
+
+@router.callback_query(F.data == "adm:users")
+async def cb_admin_users(cq: CallbackQuery) -> None:
+    if not is_admin(cq.from_user.id):
+        await cq.answer("⛔ Нет доступа", show_alert=True)
+        return
+    users = db.get_users(limit=30)
+    activity = db.get_activity_stats()
+    lines = [
+        "👥 <b>Пользователи бота</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"Всего: <b>{activity['users']}</b> · новых сегодня: {activity['new_today']}",
+        f"Активных сегодня: {activity['active_today']} · за 7 дней: {activity['active_week']}",
+        "",
+    ]
+    if not users:
+        lines.append("Пока никто не пользовался ботом.")
+    else:
+        for i, u in enumerate(users, 1):
+            lines.append(
+                f"{i}. {user_label(u)} · <code>{u['user_id']}</code>\n"
+                f"   заходов: {u['visits']}, действий: {u['actions']}, заказов: {u['orders']}\n"
+                f"   был(а): {u['last_seen']}"
+            )
+        lines.append("")
+        lines.append("Нажмите на пользователя, чтобы увидеть его действия.")
+    await cq.message.edit_text(
+        "\n".join(lines),
+        reply_markup=kb.admin_users_kb(users) if users else kb.admin_back_kb(),
+    )
+    await cq.answer()
+
+
+@router.callback_query(F.data.startswith("adm:user:"))
+async def cb_admin_user(cq: CallbackQuery) -> None:
+    if not is_admin(cq.from_user.id):
+        await cq.answer("⛔ Нет доступа", show_alert=True)
+        return
+    try:
+        user_id = int(cq.data.split(":")[2])
+    except (IndexError, ValueError):
+        await cq.answer("Неверный пользователь", show_alert=True)
+        return
+    user = db.get_user(user_id)
+    if not user:
+        await cq.answer("Пользователь не найден", show_alert=True)
+        return
+    await cq.message.edit_text(user_card_text(user), reply_markup=kb.admin_back_kb())
+    await cq.answer()
+
+
+@router.callback_query(F.data == "adm:log")
+async def cb_admin_log(cq: CallbackQuery) -> None:
+    if not is_admin(cq.from_user.id):
+        await cq.answer("⛔ Нет доступа", show_alert=True)
+        return
+    events = db.get_recent_events(limit=30)
+    lines = ["📜 <b>Журнал действий</b>", "━━━━━━━━━━━━━━━━━━━━", ""]
+    if not events:
+        lines.append("Событий пока нет.")
+    else:
+        for e in events:
+            lines.append(event_text(e))
+    text = "\n".join(lines)
+    await cq.message.edit_text(text[:4000], reply_markup=kb.admin_back_kb())
+    await cq.answer()
 
 
 # ---------- свободный текст и нестандартный ввод ----------

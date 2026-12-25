@@ -58,6 +58,33 @@ def init_db() -> None:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                user_id INTEGER PRIMARY KEY,
+                username TEXT,
+                full_name TEXT,
+                first_seen TEXT NOT NULL,
+                last_seen TEXT NOT NULL,
+                visits INTEGER NOT NULL DEFAULT 0,
+                actions INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                username TEXT,
+                full_name TEXT,
+                action TEXT NOT NULL,
+                detail TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_id)")
 
 
 def get_meta(key: str):
@@ -169,3 +196,122 @@ def get_stats() -> dict:
         stats[row["status"]] = row["n"]
     stats["total"] = total
     return stats
+
+
+def log_event(
+    user_id: int,
+    username: str | None,
+    full_name: str | None,
+    action: str,
+    detail: str | None = None,
+) -> None:
+    now = datetime.now().strftime("%d.%m.%Y %H:%M")
+    is_visit = action == "start"
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO events (user_id, username, full_name, action, detail, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (user_id, username, full_name, action, (detail or "")[:500], now),
+        )
+        conn.execute(
+            """
+            INSERT INTO users
+                (user_id, username, full_name, first_seen, last_seen, visits, actions)
+            VALUES (?, ?, ?, ?, ?, ?, 1)
+            ON CONFLICT(user_id) DO UPDATE SET
+                username = COALESCE(excluded.username, users.username),
+                full_name = excluded.full_name,
+                last_seen = excluded.last_seen,
+                visits = users.visits + ?,
+                actions = users.actions + 1
+            """,
+            (
+                user_id,
+                username,
+                full_name,
+                now,
+                now,
+                1 if is_visit else 0,
+                1 if is_visit else 0,
+            ),
+        )
+
+
+def _user_row(row) -> dict:
+    u = dict(row)
+    u["username"] = u.get("username") or None
+    u["full_name"] = u.get("full_name") or ""
+    return u
+
+
+def get_users(limit: int = 50):
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT u.*, (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.user_id) AS orders
+            FROM users u
+            ORDER BY u.last_seen DESC, u.user_id
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [_user_row(r) for r in rows]
+
+
+def get_user(user_id: int):
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT u.*, (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.user_id) AS orders
+            FROM users u WHERE u.user_id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+    return _user_row(row) if row else None
+
+
+def get_activity_stats() -> dict:
+    today = datetime.now().strftime("%d.%m.%Y")
+    with _connect() as conn:
+        users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        visits = conn.execute("SELECT COALESCE(SUM(visits), 0) FROM users").fetchone()[0]
+        events = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        active_today = conn.execute(
+            "SELECT COUNT(DISTINCT user_id) FROM events WHERE created_at LIKE ?",
+            (today + "%",),
+        ).fetchone()[0]
+        new_today = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE first_seen LIKE ?", (today + "%",)
+        ).fetchone()[0]
+        active_week = conn.execute(
+            "SELECT COUNT(DISTINCT user_id) FROM events "
+            "WHERE substr(created_at, 7, 4) || substr(created_at, 4, 2) || substr(created_at, 1, 2) "
+            ">= strftime('%Y%m%d', 'now', '-6 days', 'localtime')"
+        ).fetchone()[0]
+    return {
+        "users": users,
+        "visits": visits,
+        "events": events,
+        "active_today": active_today,
+        "active_week": active_week,
+        "new_today": new_today,
+    }
+
+
+def get_recent_events(limit: int = 30):
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_user_events(user_id: int, limit: int = 20):
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM events WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+            (user_id, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
