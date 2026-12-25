@@ -85,6 +85,20 @@ def init_db() -> None:
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_id)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                username TEXT,
+                full_name TEXT,
+                rating INTEGER NOT NULL,
+                comment TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_reviews_user ON reviews(user_id)")
 
 
 def get_meta(key: str):
@@ -315,3 +329,64 @@ def get_user_events(user_id: int, limit: int = 20):
             (user_id, limit),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def add_review(
+    user_id: int,
+    username: str | None,
+    full_name: str | None,
+    rating: int,
+    comment: str,
+) -> int:
+    with _connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO reviews (user_id, username, full_name, rating, comment, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                user_id,
+                username,
+                full_name,
+                int(rating),
+                comment.strip(),
+                datetime.now().strftime("%d.%m.%Y %H:%M"),
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+_REVIEW_SELECT = (
+    "SELECT r.*, EXISTS("
+    "SELECT 1 FROM orders o WHERE o.user_id = r.user_id AND o.status = 'done'"
+    ") AS verified FROM reviews r "
+)
+
+
+def get_reviews(limit: int = 5, offset: int = 0):
+    with _connect() as conn:
+        rows = conn.execute(
+            _REVIEW_SELECT + "ORDER BY r.id DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_review(review_id: int):
+    with _connect() as conn:
+        row = conn.execute(
+            _REVIEW_SELECT + "WHERE r.id = ?", (review_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_review_stats() -> dict:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS count, AVG(rating) AS avg FROM reviews"
+        ).fetchone()
+    return {"count": row["count"], "avg": row["avg"]}
+
+
+def delete_review(review_id: int) -> bool:
+    with _connect() as conn:
+        cur = conn.execute("DELETE FROM reviews WHERE id = ?", (review_id,))
+        return cur.rowcount > 0

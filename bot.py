@@ -36,6 +36,7 @@ ACTION_LABELS = {
     "message": "💬 сообщение",
     "callback": "🔘 кнопка",
     "order_created": "🛒 оформил заказ",
+    "review_created": "⭐ оставил отзыв",
     "admin": "👑 действие администратора",
 }
 
@@ -99,6 +100,11 @@ class OrderFlow(StatesGroup):
     contact = State()
     details = State()
     confirm = State()
+
+
+class ReviewFlow(StatesGroup):
+    rating = State()
+    comment = State()
 
 
 STEP_POS = {
@@ -214,6 +220,12 @@ async def cmd_admin(message: Message, state: FSMContext) -> None:
 def admin_panel_text() -> str:
     stats = db.get_stats()
     activity = db.get_activity_stats()
+    reviews = db.get_review_stats()
+    reviews_line = (
+        f"⭐ Отзывов: <b>{reviews['count']}</b> · средняя оценка: <b>{reviews['avg']:.1f}</b>"
+        if reviews["count"]
+        else "⭐ Отзывов пока нет"
+    )
     return "\n".join(
         [
             "👑 <b>Панель администратора</b>",
@@ -227,8 +239,9 @@ def admin_panel_text() -> str:
             f"👥 Пользователей: <b>{activity['users']}</b> (новых сегодня: {activity['new_today']})",
             f"🟢 Активных сегодня: {activity['active_today']} · за 7 дней: {activity['active_week']}",
             f"🚀 Запусков /start: {activity['visits']} · действий всего: {activity['events']}",
+            reviews_line,
             "",
-            "Нажмите «Пользователи» или «Журнал действий», чтобы увидеть, кто и как пользовался ботом.",
+            "Нажмите «Пользователи», «Отзывы» или «Журнал действий», чтобы увидеть, кто и как пользовался ботом.",
         ]
     )
 
@@ -301,8 +314,18 @@ def callback_label(data: str) -> str:
         return "вид шпоры: " + ("большая" if data == "kind:big" else "небольшая")
     if data.startswith("cutout:"):
         return "вырезать шпоры: " + ("да" if data == "cutout:yes" else "нет")
+    if data == "review:add":
+        return "хочет оставить отзыв"
+    if data == "review:cancel":
+        return "отменил отзыв"
+    if data.startswith("review:rate:"):
+        return "выбрал оценку " + data.split(":")[2] + " из 5"
     if data.startswith("adm:status:"):
         return "сменил статус заказа"
+    if data.startswith("adm:review_del:"):
+        return "удалил отзыв #" + data.split(":")[2]
+    if data == "adm:reviews":
+        return "отзывы"
     if data.startswith("adm:"):
         return "админ-раздел"
     return data
@@ -349,10 +372,146 @@ async def cb_how(cq: CallbackQuery) -> None:
     await cq.answer()
 
 
+def stars(rating: int) -> str:
+    rating = max(1, min(5, int(rating)))
+    return "⭐" * rating + "☆" * (5 - rating)
+
+
+def review_author(review: dict) -> str:
+    name = esc(review.get("full_name") or "Клиент")
+    if review.get("username"):
+        name += f" (@{esc(review['username'])})"
+    return name
+
+
+def review_card(review: dict) -> str:
+    card = (
+        f"{stars(review['rating'])}\n"
+        f"«{esc(review['comment'])}»\n"
+        f"— {review_author(review)} · {esc(review['created_at'])}"
+    )
+    if review.get("verified"):
+        card += " · ✅ подтверждённый клиент"
+    return card
+
+
+def reviews_text() -> str:
+    stats = db.get_review_stats()
+    reviews = db.get_reviews(limit=5)
+    if not reviews:
+        return texts.REVIEWS_EMPTY
+    avg = stats["avg"] or 0
+    lines = [
+        "⭐ <b>Отзывы наших клиентов</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"Средняя оценка: <b>{avg:.1f}</b> из 5 · отзывов: <b>{stats['count']}</b>",
+        "",
+    ]
+    for review in reviews:
+        lines.append(review_card(review))
+        lines.append("")
+    if stats["count"] > len(reviews):
+        lines.append(f"<i>Показаны последние {len(reviews)} из {stats['count']}.</i>")
+    return "\n".join(lines).strip()
+
+
 @router.callback_query(F.data == "menu:reviews")
-async def cb_reviews(cq: CallbackQuery) -> None:
-    await cq.message.edit_text(texts.REVIEWS, reply_markup=kb.back_to_menu())
+async def cb_reviews(cq: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await cq.message.edit_text(reviews_text(), reply_markup=kb.reviews_kb())
     await cq.answer()
+
+
+@router.callback_query(F.data == "review:add")
+async def cb_review_add(cq: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await state.set_state(ReviewFlow.rating)
+    await cq.message.edit_text(
+        "⭐ <b>Оставить отзыв</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n\n"
+        "Оцените нашу работу от 1 до 5 звёзд:",
+        reply_markup=kb.review_rating_kb(),
+    )
+    await cq.answer()
+
+
+@router.callback_query(F.data.startswith("review:rate:"))
+async def cb_review_rate(cq: CallbackQuery, state: FSMContext) -> None:
+    if await state.get_state() != ReviewFlow.rating.state:
+        await cq.answer("Сначала нажмите «Оставить отзыв»", show_alert=True)
+        return
+    try:
+        rating = int(cq.data.split(":")[2])
+    except (IndexError, ValueError):
+        rating = 0
+    if rating not in range(1, 6):
+        await cq.answer("Оценка должна быть от 1 до 5", show_alert=True)
+        return
+    await state.update_data(rating=rating)
+    await state.set_state(ReviewFlow.comment)
+    await cq.message.edit_text(
+        f"⭐ Оценка: <b>{rating} из 5</b>\n\n"
+        "Теперь напишите комментарий: что понравилось, что можно улучшить?",
+        reply_markup=kb.review_cancel_kb(),
+    )
+    await cq.answer()
+
+
+@router.callback_query(F.data == "review:cancel")
+async def cb_review_cancel(cq: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await cq.message.edit_text(reviews_text(), reply_markup=kb.reviews_kb())
+    await cq.answer("Отменено")
+
+
+@router.message(ReviewFlow.comment, F.text)
+async def step_review_comment(message: Message, state: FSMContext) -> None:
+    comment = (message.text or "").strip()
+    if len(comment) < 2:
+        await message.answer(
+            "Комментарий слишком короткий. Напишите хотя бы пару слов об отзыве:",
+            reply_markup=kb.review_cancel_kb(),
+        )
+        return
+    if len(comment) > 1000:
+        await message.answer(
+            "Комментарий слишком длинный (максимум 1000 символов). Сократите его:",
+            reply_markup=kb.review_cancel_kb(),
+        )
+        return
+    data = await state.get_data()
+    rating = int(data.get("rating") or 0)
+    if rating not in range(1, 6):
+        await state.clear()
+        await message.answer(
+            "Не удалось определить оценку. Начните заново из раздела «Отзывы».",
+            reply_markup=kb.back_to_menu(),
+        )
+        return
+    user = message.from_user
+    review_id = db.add_review(user.id, user.username, user.full_name, rating, comment)
+    await state.clear()
+    track_event(user, "review_created", f"оценка {rating}/5")
+    await message.answer(
+        "🙏 <b>Спасибо за отзыв!</b>\n\n"
+        f"Ваша оценка: {stars(rating)}\n"
+        "Отзыв уже появился в разделе «Отзывы».",
+        reply_markup=kb.reviews_kb(),
+    )
+    admin_id = get_admin_id()
+    if admin_id:
+        review = db.get_review(review_id)
+        if review:
+            admin_text = (
+                f"⭐ <b>Новый отзыв #{review_id}</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"👤 {review_author(review)} · id <code>{user.id}</code>\n\n"
+                + review_card(review)
+            )
+            try:
+                await message.bot.send_message(admin_id, admin_text)
+            except Exception as e:  # noqa: BLE001
+                log.warning("Не удалось уведомить администратора об отзыве: %s", e)
 
 
 @router.callback_query(F.data == "menu:contact")
@@ -944,6 +1103,58 @@ async def cb_admin_log(cq: CallbackQuery) -> None:
     text = "\n".join(lines)
     await cq.message.edit_text(text[:4000], reply_markup=kb.admin_back_kb())
     await cq.answer()
+
+
+def admin_reviews_text(reviews: list[dict]) -> str:
+    stats = db.get_review_stats()
+    lines = ["⭐ <b>Отзывы</b>", "━━━━━━━━━━━━━━━━━━━━"]
+    if not reviews:
+        lines.append("")
+        lines.append("Отзывов пока нет.")
+    else:
+        lines.append(
+            f"Всего: <b>{stats['count']}</b> · средняя оценка: <b>{(stats['avg'] or 0):.1f}</b>"
+        )
+        lines.append("")
+        for review in reviews:
+            lines.append(f"<b>#{review['id']}</b> · {review_card(review)}")
+            lines.append("")
+        if stats["count"] > len(reviews):
+            lines.append(
+                f"<i>Показаны последние {len(reviews)} из {stats['count']}.</i>"
+            )
+    return "\n".join(lines).strip()[:4000]
+
+
+async def show_admin_reviews(cq: CallbackQuery, notice: str | None = None) -> None:
+    reviews = db.get_reviews(limit=10)
+    await cq.message.edit_text(
+        admin_reviews_text(reviews),
+        reply_markup=kb.admin_reviews_kb(reviews) if reviews else kb.admin_back_kb(),
+    )
+    await cq.answer(notice or "")
+
+
+@router.callback_query(F.data == "adm:reviews")
+async def cb_admin_reviews(cq: CallbackQuery) -> None:
+    if not is_admin(cq.from_user.id):
+        await cq.answer("⛔ Нет доступа", show_alert=True)
+        return
+    await show_admin_reviews(cq)
+
+
+@router.callback_query(F.data.startswith("adm:review_del:"))
+async def cb_admin_review_del(cq: CallbackQuery) -> None:
+    if not is_admin(cq.from_user.id):
+        await cq.answer("⛔ Нет доступа", show_alert=True)
+        return
+    try:
+        review_id = int(cq.data.split(":")[2])
+    except (IndexError, ValueError):
+        await cq.answer("Неверный отзыв", show_alert=True)
+        return
+    deleted = db.delete_review(review_id)
+    await show_admin_reviews(cq, "Отзыв удалён" if deleted else "Отзыв уже удалён")
 
 
 # ---------- свободный текст и нестандартный ввод ----------

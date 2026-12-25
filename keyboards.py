@@ -130,13 +130,57 @@ def back_to_menu() -> InlineKeyboardMarkup:
     )
 
 
+def reviews_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✍️ Оставить отзыв", callback_data="review:add")],
+            [InlineKeyboardButton(text="🏠 В меню", callback_data="menu:main")],
+        ]
+    )
+
+
+def review_rating_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=f"{n} ⭐", callback_data=f"review:rate:{n}")
+                for n in range(1, 6)
+            ],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data="review:cancel")],
+        ]
+    )
+
+
+def review_cancel_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="review:cancel")]]
+    )
+
+
 def admin_panel_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="👥 Пользователи", callback_data="adm:users")],
+            [InlineKeyboardButton(text="⭐ Отзывы", callback_data="adm:reviews")],
             [InlineKeyboardButton(text="📜 Журнал действий", callback_data="adm:log")],
         ]
     )
+
+
+def admin_reviews_kb(reviews: list[dict]) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"🗑 Удалить #{r['id']}",
+                callback_data=f"adm:review_del:{r['id']}",
+            )
+        ]
+        for r in reviews
+    ]
+    rows.append(
+        [InlineKeyboardButton(text="⬅️ В панель администратора", callback_data="adm:panel")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def admin_back_kb() -> InlineKeyboardMarkup:
