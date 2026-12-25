@@ -1066,7 +1066,7 @@ async def run_webhook(bot: Bot, dp: Dispatcher) -> None:
         await bot.set_webhook(
             config.WEBHOOK_URL,
             secret_token=secret,
-            drop_pending_updates=True,
+            drop_pending_updates=False,
         )
     log.info("Webhook-сервер запущен на порту %s, URL: %s", config.PORT, config.WEBHOOK_URL)
     await asyncio.Event().wait()
