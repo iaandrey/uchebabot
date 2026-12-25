@@ -2,9 +2,6 @@ name: Keep bot awake
 
 on:
   workflow_dispatch:
-  workflow_run:
-    workflows: ["Keep bot awake"]
-    types: [completed]
 
 jobs:
   ping:
