@@ -1,6 +1,7 @@
 import asyncio
 import html
 import logging
+import os
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
@@ -815,9 +816,17 @@ async def main() -> None:
     dp = build_dispatcher()
     if config.WEBHOOK_URL:
         await run_webhook(bot, dp)
-    else:
-        await bot.delete_webhook(drop_pending_updates=True)
-        await dp.start_polling(bot)
+        return
+    if os.getenv("LOCAL_POLLING", "") != "1":
+        log.info(
+            "Вебхук не настроен: бот работает в облаке. Локальный запуск ничего "
+            "не меняет. Для отладки на этом компьютере временно задайте "
+            "LOCAL_POLLING=1 (это отключит облачного бота, пока он запущен)."
+        )
+        await bot.session.close()
+        return
+    await bot.delete_webhook(drop_pending_updates=True)
+    await dp.start_polling(bot)
 
 
 async def run_webhook(bot: Bot, dp: Dispatcher) -> None:
